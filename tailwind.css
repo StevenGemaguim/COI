@@ -1,0 +1,253 @@
+import type { AppState, CoiType, EmailTemplate, OutlookAccount, SiteProfile, ThemeMode } from '../types';
+
+declare global {
+  interface Window {
+    pywebview?: {
+      api: Record<string, (...args: any[]) => Promise<any>>;
+    };
+  }
+}
+
+const emptySummary = {
+  expired: 0,
+  expiringSoon: 0,
+  missingAttachments: 0,
+  missingEmails: 0,
+  draftCount: 0,
+  total: 0,
+};
+
+const demoTemplates: EmailTemplate[] = [
+  {
+    id: 'tenant_expired',
+    name: 'Tenant - Expired COI',
+    coiType: 'tenant',
+    condition: 'expired',
+    timeline: 'Send when a tenant COI is past the expiration date.',
+    subject: 'Expired Certificate of Insurance - {name}',
+    body: 'Hello,\\n\\nThe COI for {name} {due_phrase}.\\n\\nBest regards,',
+  },
+  {
+    id: 'tenant_expiring_soon',
+    name: 'Tenant - Expiring Soon',
+    coiType: 'tenant',
+    condition: 'expiring-soon',
+    timeline: 'Send when a tenant COI is expiring soon. Request the update no later than 5 business days after the expiration date.',
+    subject: 'Certificate of Insurance Expiring Soon - {name}',
+    body: 'Hello,\\n\\nThe COI for {name} {due_phrase}. Please submit the updated COI no later than 5 business days after the expiration date.\\n\\nBest regards,',
+  },
+  {
+    id: 'vendor_expired',
+    name: 'Vendor - Expired COI',
+    coiType: 'vendor',
+    condition: 'expired',
+    timeline: 'Send when a vendor COI is past the expiration date.',
+    subject: 'Expired Certificate of Insurance - {name} ({property_name})',
+    body: 'Hello,\\n\\nThe COI for {name} at {property_name} {due_phrase}.\\n\\nBest regards,',
+  },
+  {
+    id: 'vendor_expiring_soon',
+    name: 'Vendor - Expiring Soon',
+    coiType: 'vendor',
+    condition: 'expiring-soon',
+    timeline: 'Send when a vendor COI is expiring soon. Request the update no later than 5 business days after the expiration date.',
+    subject: 'Certificate of Insurance Expiring Soon - {name} ({property_name})',
+    body: 'Hello,\\n\\nThe COI for {name} at {property_name} {due_phrase}. Please submit the updated COI no later than 5 business days after the expiration date.\\n\\nBest regards,',
+  },
+  {
+    id: 'vendor_multi',
+    name: 'Vendor - Multiple Properties',
+    coiType: 'vendor',
+    condition: 'multiple',
+    timeline: 'Send when one vendor has multiple properties with due COIs in the same run.',
+    subject: 'Certificate of Insurance Follow-Up - {name}',
+    body: 'Hello,\\n\\nThe COI for {name} requires attention for the following properties:\\n\\n{property_list}\\n\\nBest regards,',
+  },
+];
+
+const demoState: AppState = {
+  sites: {
+    'Colorado Springs': {
+      name: 'Colorado Springs',
+      template_folder: 'C:/COI Examples/Colorado Springs',
+      property_templates: {
+        Northcreek: 'Example.COI.NC.pdf',
+        Presidio: 'Example_COI_Presidio.pdf',
+      },
+    },
+  },
+  defaultSite: 'Colorado Springs',
+  lastCoiType: 'tenant',
+  contactListEnabled: false,
+  lastContactListPath: '',
+  coiFilePath: '',
+  selectedOutlookSender: 'admincos@alturas.com',
+  outlookAccounts: [
+    { label: 'Default Outlook account', email: '', type: 'default' },
+    { label: 'admincos@alturas.com [shared mailbox]', email: 'admincos@alturas.com', type: 'shared' },
+  ],
+  theme: 'dark',
+  emailTemplates: demoTemplates,
+  previewRecords: [],
+  previewSummary: emptySummary,
+  analyticsSummary: {
+    totalContactAttempts: 0,
+    uniqueEntitiesTracked: 0,
+    repeatNonCompliant: 0,
+    averageAttempts: 0,
+    tenantAttempts: 0,
+    vendorAttempts: 0,
+    mostContacted: [],
+    bySite: [],
+  },
+  analyticsEntities: [],
+};
+
+async function callBackend<T>(method: string, ...args: any[]): Promise<T> {
+  const api = window.pywebview?.api;
+  if (!api?.[method]) {
+    throw new Error('Desktop bridge is not available in browser preview mode.');
+  }
+  const result = await api[method](...args);
+  if (result?.ok === false) {
+    throw new Error(result.error || 'Desktop bridge request failed.');
+  }
+  return (result?.data ?? result) as T;
+}
+
+function hasBridgeMethod(method: string) {
+  return typeof window.pywebview?.api?.[method] === 'function';
+}
+
+function waitForBridge(method: string, timeoutMs = 5000): Promise<boolean> {
+  if (hasBridgeMethod(method)) return Promise.resolve(true);
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ready: boolean) => {
+      if (settled) return;
+      settled = true;
+      window.removeEventListener('pywebviewready', onReady);
+      resolve(ready);
+    };
+    const onReady = () => finish(hasBridgeMethod(method));
+    window.addEventListener('pywebviewready', onReady);
+    window.setTimeout(() => finish(hasBridgeMethod(method)), timeoutMs);
+  });
+}
+
+export const desktopApi = {
+  hasBridge() {
+    return Boolean(window.pywebview?.api);
+  },
+
+  async getState(): Promise<AppState> {
+    if (!(await waitForBridge('get_state'))) return demoState;
+    return callBackend<AppState>('get_state');
+  },
+
+  async refreshOutlookAccounts(): Promise<OutlookAccount[]> {
+    if (!this.hasBridge()) return demoState.outlookAccounts;
+    return callBackend<OutlookAccount[]>('refresh_outlook_accounts');
+  },
+
+  async saveTheme(theme: ThemeMode): Promise<AppState> {
+    if (!this.hasBridge()) return { ...demoState, theme };
+    return callBackend<AppState>('set_theme', theme);
+  },
+
+  async saveOutlookSender(sender: string): Promise<AppState> {
+    if (!this.hasBridge()) return { ...demoState, selectedOutlookSender: sender };
+    return callBackend<AppState>('set_outlook_sender', sender);
+  },
+
+  async chooseExcelFile(title: string): Promise<string> {
+    if (!this.hasBridge()) return '';
+    return callBackend<string>('choose_excel_file', title);
+  },
+
+  async chooseFolder(title: string): Promise<string> {
+    if (!this.hasBridge()) return '';
+    return callBackend<string>('choose_folder', title);
+  },
+
+  async choosePdfFile(title: string, initialDir = ''): Promise<string> {
+    if (!this.hasBridge()) return '';
+    return callBackend<string>('choose_pdf_file', title, initialDir);
+  },
+
+  async extractProperties(path: string): Promise<string[]> {
+    if (!this.hasBridge()) return ['Northcreek', 'Presidio', 'Garden Gateway'];
+    return callBackend<string[]>('extract_properties', path);
+  },
+
+  async saveSite(site: SiteProfile, setDefault: boolean): Promise<AppState> {
+    if (!this.hasBridge()) return { ...demoState, sites: { ...demoState.sites, [site.name]: site }, defaultSite: site.name };
+    return callBackend<AppState>('save_site', site, setDefault);
+  },
+
+  async deleteSite(siteName: string): Promise<AppState> {
+    if (!this.hasBridge()) {
+      const { [siteName]: _removed, ...sites } = demoState.sites;
+      return { ...demoState, sites, defaultSite: Object.keys(sites)[0] ?? '' };
+    }
+    return callBackend<AppState>('delete_site', siteName);
+  },
+
+  async autoMatch(properties: string[], folder: string): Promise<Record<string, string>> {
+    if (!this.hasBridge()) return Object.fromEntries(properties.map((property) => [property, '']));
+    return callBackend<Record<string, string>>('auto_match_templates', properties, folder);
+  },
+
+  async preview(payload: {
+    siteName: string;
+    coiType: CoiType;
+    coiFilePath: string;
+    contactListEnabled: boolean;
+    contactListPath: string;
+    selectedOutlookSender: string;
+  }): Promise<AppState> {
+    if (!this.hasBridge()) return { ...demoState, selectedOutlookSender: payload.selectedOutlookSender };
+    return callBackend<AppState>('preview_cois', payload);
+  },
+
+  async createDrafts(selectedAccount = ''): Promise<{ created: number; errors: string[]; state: AppState }> {
+    if (!this.hasBridge()) return { created: 0, errors: ['Desktop bridge is not available.'], state: demoState };
+    return callBackend<{ created: number; errors: string[]; state: AppState }>('create_drafts', selectedAccount);
+  },
+
+  async saveEmailTemplates(templates: EmailTemplate[]): Promise<AppState> {
+    if (!this.hasBridge()) return { ...demoState, emailTemplates: templates };
+    return callBackend<AppState>('save_email_templates', templates);
+  },
+
+  async updateAnalyticsEntity(key: string, updates: Partial<Record<'timesAppearedDue' | 'timesContacted' | 'unresolvedAfterContact', number>>): Promise<AppState> {
+    if (!this.hasBridge()) return demoState;
+    return callBackend<AppState>('update_analytics_entity', key, updates);
+  },
+
+  async removeAnalyticsEntity(key: string): Promise<AppState> {
+    if (!this.hasBridge()) return demoState;
+    return callBackend<AppState>('remove_analytics_entity', key);
+  },
+
+  async clearAnalytics(): Promise<AppState> {
+    if (!this.hasBridge()) return { ...demoState, analyticsEntities: [] };
+    return callBackend<AppState>('clear_analytics');
+  },
+
+  async clearRunData(): Promise<AppState> {
+    if (!this.hasBridge()) return { ...demoState, previewRecords: [], previewSummary: emptySummary, analyticsEntities: [] };
+    return callBackend<AppState>('clear_run_data');
+  },
+
+  async resetTool(): Promise<AppState> {
+    if (!this.hasBridge()) return { ...demoState, sites: {}, defaultSite: '', previewRecords: [], previewSummary: emptySummary, analyticsEntities: [] };
+    return callBackend<AppState>('reset_tool');
+  },
+
+  async exportAnalytics(): Promise<string> {
+    if (!this.hasBridge()) return '';
+    return callBackend<string>('export_analytics');
+  },
+};

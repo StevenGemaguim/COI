@@ -1,0 +1,27 @@
+export function formatDisplayDate(value?: string) {
+  const text = (value ?? '').trim();
+  if (!text) return 'Unknown Date';
+  if (/^[A-Za-z]+ \d{1,2}, \d{4}$/.test(text)) return text;
+
+  const isoMatch = text.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  const slashMatch = text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/);
+  let date: Date | null = null;
+
+  if (isoMatch) {
+    date = new Date(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3]));
+  } else if (slashMatch) {
+    const rawYear = Number(slashMatch[3]);
+    const year = rawYear < 100 ? 2000 + rawYear : rawYear;
+    date = new Date(year, Number(slashMatch[1]) - 1, Number(slashMatch[2]));
+  } else {
+    const parsed = new Date(text);
+    if (!Number.isNaN(parsed.getTime())) date = parsed;
+  }
+
+  if (!date || Number.isNaN(date.getTime())) return text;
+  return date.toLocaleDateString('en-US', {
+    month: 'long',
+    day: 'numeric',
+    year: 'numeric',
+  });
+}
